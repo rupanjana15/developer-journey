@@ -1,0 +1,178 @@
+import { env } from "cloudflare:workers";
+import { NextRequest, NextResponse } from "next/server";
+import { additionalRoadmaps } from "@/db/roadmap-data";
+
+async function setup() {
+  const db = env.DB;
+  await db.batch([
+    db.prepare("CREATE TABLE IF NOT EXISTS profiles (id INTEGER PRIMARY KEY, name TEXT NOT NULL, headline TEXT NOT NULL, github TEXT NOT NULL, leetcode TEXT NOT NULL, current_streak INTEGER NOT NULL)"),
+    db.prepare("CREATE TABLE IF NOT EXISTS topics (id INTEGER PRIMARY KEY AUTOINCREMENT, name TEXT NOT NULL, description TEXT NOT NULL, color TEXT NOT NULL, progress INTEGER NOT NULL DEFAULT 0, position INTEGER NOT NULL DEFAULT 0)"),
+    db.prepare("CREATE TABLE IF NOT EXISTS tasks (id INTEGER PRIMARY KEY AUTOINCREMENT, topic_id INTEGER NOT NULL, title TEXT NOT NULL, completed INTEGER NOT NULL DEFAULT 0)"),
+    db.prepare("CREATE TABLE IF NOT EXISTS links (id INTEGER PRIMARY KEY AUTOINCREMENT, topic_id INTEGER NOT NULL, label TEXT NOT NULL, url TEXT NOT NULL, kind TEXT NOT NULL)"),
+    db.prepare("CREATE TABLE IF NOT EXISTS roadmap_levels (id INTEGER PRIMARY KEY AUTOINCREMENT, topic_id INTEGER NOT NULL, title TEXT NOT NULL, color TEXT NOT NULL, mini_project TEXT NOT NULL, position INTEGER NOT NULL)"),
+    db.prepare("CREATE TABLE IF NOT EXISTS roadmap_items (id INTEGER PRIMARY KEY AUTOINCREMENT, level_id INTEGER NOT NULL, title TEXT NOT NULL, completed INTEGER NOT NULL DEFAULT 0, position INTEGER NOT NULL)"),
+    db.prepare("CREATE TABLE IF NOT EXISTS activity_days (day TEXT PRIMARY KEY, completions INTEGER NOT NULL DEFAULT 0)"),
+    db.prepare("CREATE TABLE IF NOT EXISTS deleted_topics (name TEXT PRIMARY KEY)"),
+    db.prepare("CREATE TABLE IF NOT EXISTS roadmap_seeded (topic_name TEXT PRIMARY KEY)"),
+    db.prepare("CREATE TABLE IF NOT EXISTS level_projects (id INTEGER PRIMARY KEY AUTOINCREMENT, level_id INTEGER NOT NULL, title TEXT NOT NULL, completed INTEGER NOT NULL DEFAULT 0, completed_on TEXT, position INTEGER NOT NULL)"),
+    db.prepare("CREATE TABLE IF NOT EXISTS level_projects_seeded (level_id INTEGER PRIMARY KEY)"),
+  ]);
+  const topicColumns = await db.prepare("PRAGMA table_info(topics)").all<{ name: string }>();
+  if (!topicColumns.results.some((column) => column.name === "estimated_hours")) {
+    await db.prepare("ALTER TABLE topics ADD COLUMN estimated_hours INTEGER NOT NULL DEFAULT 0").run();
+  }
+  const profileColumns = await db.prepare("PRAGMA table_info(profiles)").all<{ name: string }>();
+  if (!profileColumns.results.some((column) => column.name === "linkedin")) await db.prepare("ALTER TABLE profiles ADD COLUMN linkedin TEXT NOT NULL DEFAULT ''").run();
+  const taskColumns = await db.prepare("PRAGMA table_info(tasks)").all<{ name: string }>();
+  if (!taskColumns.results.some((column) => column.name === "completed_on")) await db.prepare("ALTER TABLE tasks ADD COLUMN completed_on TEXT").run();
+  const itemColumns = await db.prepare("PRAGMA table_info(roadmap_items)").all<{ name: string }>();
+  if (!itemColumns.results.some((column) => column.name === "completed_on")) await db.prepare("ALTER TABLE roadmap_items ADD COLUMN completed_on TEXT").run();
+  const profile = await db.prepare("SELECT id FROM profiles WHERE id = 1").first();
+  if (!profile) await db.prepare("INSERT INTO profiles (id, name, headline, github, leetcode, current_streak) VALUES (1, ?, ?, '', '', 1)").bind("Developer", "Building one concept at a time").run();
+  const count = await db.prepare("SELECT COUNT(*) AS count FROM topics").first<{ count: number }>();
+  if (!count?.count) {
+    await db.batch([
+      db.prepare("INSERT INTO topics (name, description, color, progress, position) VALUES (?, ?, ?, ?, ?)").bind("Java", "Core language, collections, streams and concurrency", "#e76f3f", 28, 1),
+      db.prepare("INSERT INTO topics (name, description, color, progress, position) VALUES (?, ?, ?, ?, ?)").bind("Spring Boot", "APIs, persistence, security and production services", "#79a84b", 12, 2),
+      db.prepare("INSERT INTO topics (name, description, color, progress, position) VALUES (?, ?, ?, ?, ?)").bind("Angular", "Components, RxJS, state and frontend architecture", "#d04c64", 8, 3),
+    ]);
+    const seeded = await db.prepare("SELECT id, name FROM topics ORDER BY position").all<{ id: number; name: string }>();
+    const defaults: Record<string, string[]> = {
+      Java: ["Master collections and generics", "Practice streams and lambdas", "Build a multithreaded mini-project"],
+      "Spring Boot": ["Create a REST API", "Connect a relational database", "Add authentication and tests"],
+      Angular: ["Understand components and services", "Practice RxJS operators", "Build a dashboard interface"],
+    };
+    const statements = seeded.results.flatMap((topic) => (defaults[topic.name] || []).map((title) => db.prepare("INSERT INTO tasks (topic_id, title, completed) VALUES (?, ?, 0)").bind(topic.id, title)));
+    if (statements.length) await db.batch(statements);
+  }
+  await seedSpringBootRoadmap();
+  await seedAdditionalRoadmaps();
+  await seedLevelProjects();
+}
+
+async function seedLevelProjects() {
+  const db = env.DB;
+  const levels = await db.prepare("SELECT id, mini_project AS miniProject FROM roadmap_levels").all<{ id: number; miniProject: string }>();
+  for (const level of levels.results) {
+    const seeded = await db.prepare("SELECT level_id FROM level_projects_seeded WHERE level_id = ?").bind(level.id).first();
+    if (seeded) continue;
+    const existing = await db.prepare("SELECT COUNT(*) AS count FROM level_projects WHERE level_id = ?").bind(level.id).first<{ count: number }>();
+    if (!existing?.count && level.miniProject) await db.prepare("INSERT INTO level_projects (level_id, title, completed, position) VALUES (?, ?, 0, 1)").bind(level.id, level.miniProject).run();
+    await db.prepare("INSERT OR IGNORE INTO level_projects_seeded (level_id) VALUES (?)").bind(level.id).run();
+  }
+}
+
+const springBootLevels = [
+  ["Level 1 – Foundation", "#46a66a", "Notes API (GET endpoint)", ["Understand what Spring and Spring Boot are", "Install Java, Maven, IntelliJ/VS Code", "Generate first project using Spring Initializr", "Run Hello Spring Boot", "Understand project structure", "Learn Maven basics (pom.xml)", "Understand dependency management", "Learn application.properties vs application.yml", "Learn Spring Boot auto-configuration", "Build a simple REST API"]],
+  ["Level 2 – REST APIs", "#d8ae39", "Student Management API", ["HTTP methods (GET, POST, PUT, DELETE)", "RequestBody", "PathVariable", "RequestParam", "ResponseEntity", "HTTP Status Codes", "JSON Serialization", "DTOs"]],
+  ["Level 3 – Dependency Injection", "#e8833e", "Calculator Service using DI", ["IoC Container", "Bean Lifecycle", "@Component", "@Service", "@Repository", "@Controller", "Constructor Injection", "@Configuration", "@Bean"]],
+  ["Level 4 – Spring Data JPA", "#4b83c3", "Employee Management System", ["Connect MySQL/PostgreSQL", "Configure datasource", "Entity", "Table Mapping", "Primary Keys", "Repositories", "CRUD Operations", "Derived Queries", "JPQL", "Pagination", "Sorting"]],
+  ["Level 5 – Validation & Exception Handling", "#8a64c7", "Book Store API", ["Bean Validation", "Valid", "Custom Exceptions", "Global Exception Handler", "Error Responses"]],
+  ["Level 6 – Advanced REST", "#cf4d50", "Resume Upload API", ["File Upload", "File Download", "Multipart Requests", "CORS", "Swagger/OpenAPI", "API Documentation"]],
+  ["Level 7 – Spring Security", "#8b5b42", "Secure Notes API", ["Authentication", "Authorization", "BCrypt Password Encoding", "JWT", "Security Filters", "Role-based Access"]],
+  ["Level 8 – Testing", "#333b38", "Test Student API", ["JUnit 5", "Mockito", "Unit Tests", "Integration Tests", "MockMvc"]],
+  ["Level 9 – Production Ready", "#d47335", "Production-ready Inventory API", ["Profiles", "Logging", "Environment Variables", "Configuration Management", "Spring Boot Actuator", "Health Checks"]],
+  ["Level 10 – Microservices Basics", "#37869e", "User Service + Product Service", ["Spring Cloud Overview", "Eureka", "API Gateway", "OpenFeign", "Config Server", "Dockerize Spring Boot"]],
+  ["Bonus Goals", "#c7952c", "Portfolio-worthy Spring Boot project", ["Deploy to Railway/Render", "Deploy with Docker", "Connect React frontend", "Add Authentication", "Write README for every project", "Push every project to GitHub", "Build one complete CRUD application from scratch without a tutorial", "Solve 20 Spring Boot interview questions", "Learn Spring Boot best practices", "Build a portfolio-worthy Spring Boot project"]],
+] as const;
+
+async function seedSpringBootRoadmap() {
+  const db = env.DB;
+  const topic = await db.prepare("SELECT id FROM topics WHERE name = 'Spring Boot' LIMIT 1").first<{ id: number }>();
+  if (!topic) return;
+  const seeded = await db.prepare("SELECT topic_name FROM roadmap_seeded WHERE topic_name = 'Spring Boot'").first();
+  if (seeded) return;
+  const existing = await db.prepare("SELECT COUNT(*) AS count FROM roadmap_levels WHERE topic_id = ?").bind(topic.id).first<{ count: number }>();
+  if (existing?.count) { await db.prepare("INSERT OR IGNORE INTO roadmap_seeded (topic_name) VALUES ('Spring Boot')").run(); return; }
+  for (let index = 0; index < springBootLevels.length; index++) {
+    const [title, color, miniProject, items] = springBootLevels[index];
+    const result = await db.prepare("INSERT INTO roadmap_levels (topic_id, title, color, mini_project, position) VALUES (?, ?, ?, ?, ?)").bind(topic.id, title, color, miniProject, index + 1).run();
+    const levelId = Number(result.meta.last_row_id);
+    await db.batch(items.map((item, itemIndex) => db.prepare("INSERT INTO roadmap_items (level_id, title, completed, position) VALUES (?, ?, 0, ?)").bind(levelId, item, itemIndex + 1)));
+  }
+  await db.prepare("INSERT OR IGNORE INTO roadmap_seeded (topic_name) VALUES ('Spring Boot')").run();
+}
+
+async function seedAdditionalRoadmaps() {
+  const db = env.DB;
+  const gitTopic = await db.prepare("SELECT id FROM topics WHERE name = 'Git & GitHub' LIMIT 1").first();
+  const gitDeleted = await db.prepare("SELECT name FROM deleted_topics WHERE name = 'Git & GitHub'").first();
+  if (!gitTopic && !gitDeleted) {
+    await db.prepare("INSERT INTO topics (name, description, color, progress, position) VALUES (?, ?, ?, 0, (SELECT COALESCE(MAX(position), 0) + 1 FROM topics))").bind("Git & GitHub", "Version control, collaboration, professional repositories and automation", "#333b38").run();
+  }
+  for (const [topicName, levels] of Object.entries(additionalRoadmaps)) {
+    const deleted = await db.prepare("SELECT name FROM deleted_topics WHERE name = ?").bind(topicName).first();
+    if (deleted) continue;
+    const topic = await db.prepare("SELECT id FROM topics WHERE name = ? LIMIT 1").bind(topicName).first<{ id: number }>();
+    if (!topic) continue;
+    const seeded = await db.prepare("SELECT topic_name FROM roadmap_seeded WHERE topic_name = ?").bind(topicName).first();
+    if (seeded) continue;
+    const existing = await db.prepare("SELECT COUNT(*) AS count FROM roadmap_levels WHERE topic_id = ?").bind(topic.id).first<{ count: number }>();
+    if (existing?.count) { await db.prepare("INSERT OR IGNORE INTO roadmap_seeded (topic_name) VALUES (?)").bind(topicName).run(); continue; }
+    for (let index = 0; index < levels.length; index++) {
+      const [title, color, miniProject, items] = levels[index];
+      const result = await db.prepare("INSERT INTO roadmap_levels (topic_id, title, color, mini_project, position) VALUES (?, ?, ?, ?, ?)").bind(topic.id, title, color, miniProject, index + 1).run();
+      const levelId = Number(result.meta.last_row_id);
+      await db.batch(items.map((item, itemIndex) => db.prepare("INSERT INTO roadmap_items (level_id, title, completed, position) VALUES (?, ?, 0, ?)").bind(levelId, item, itemIndex + 1)));
+    }
+    await db.prepare("INSERT OR IGNORE INTO roadmap_seeded (topic_name) VALUES (?)").bind(topicName).run();
+  }
+}
+
+export async function GET() {
+  await setup();
+  const db = env.DB;
+  const profile = await db.prepare("SELECT name, headline, github, linkedin, leetcode, current_streak AS currentStreak FROM profiles WHERE id = 1").first();
+  const topicRows = await db.prepare("SELECT id, name, description, color, progress, estimated_hours AS estimatedHours FROM topics ORDER BY position, id").all();
+  const taskRows = await db.prepare("SELECT id, topic_id AS topicId, title, completed FROM tasks ORDER BY id").all();
+  const linkRows = await db.prepare("SELECT id, topic_id AS topicId, label, url, kind FROM links ORDER BY id DESC").all();
+  const levelRows = await db.prepare("SELECT id, topic_id AS topicId, title, color, mini_project AS miniProject, position FROM roadmap_levels ORDER BY position").all();
+  const itemRows = await db.prepare("SELECT id, level_id AS levelId, title, completed, position FROM roadmap_items ORDER BY position").all();
+  const projectRows = await db.prepare("SELECT id, level_id AS levelId, title, completed, completed_on AS completedOn, position FROM level_projects ORDER BY position").all();
+  const activityRows = await db.prepare("SELECT completed_on AS day, COUNT(*) AS completions FROM (SELECT completed_on FROM tasks WHERE completed = 1 AND completed_on IS NOT NULL UNION ALL SELECT completed_on FROM roadmap_items WHERE completed = 1 AND completed_on IS NOT NULL UNION ALL SELECT completed_on FROM level_projects WHERE completed = 1 AND completed_on IS NOT NULL) GROUP BY completed_on ORDER BY completed_on DESC LIMIT 120").all();
+  return NextResponse.json({ profile, activities: activityRows.results, topics: topicRows.results.map((topic: any) => ({ ...topic, tasks: taskRows.results.filter((task: any) => task.topicId === topic.id).map((task: any) => ({ ...task, completed: Boolean(task.completed) })), links: linkRows.results.filter((link: any) => link.topicId === topic.id), levels: levelRows.results.filter((level: any) => level.topicId === topic.id).map((level: any) => ({ ...level, items: itemRows.results.filter((item: any) => item.levelId === level.id).map((item: any) => ({ ...item, completed: Boolean(item.completed) })), projects: projectRows.results.filter((project: any) => project.levelId === level.id).map((project: any) => ({ ...project, completed: Boolean(project.completed) })) })) })) });
+}
+
+export async function POST(request: NextRequest) {
+  await setup();
+  const db = env.DB;
+  const body = await request.json() as Record<string, any>;
+  switch (body.action) {
+    case "addTopic": await db.prepare("INSERT INTO topics (name, description, color, progress, position, estimated_hours) VALUES (?, ?, ?, 0, (SELECT COALESCE(MAX(position), 0) + 1 FROM topics), ?)").bind(String(body.name).slice(0, 80), String(body.description).slice(0, 240), String(body.color || "#e76f3f"), Math.max(0, Number(body.estimatedHours) || 0)).run(); break;
+    case "progress": await db.prepare("UPDATE topics SET progress = ? WHERE id = ?").bind(Math.min(100, Math.max(0, Number(body.progress))), Number(body.topicId)).run(); break;
+    case "addTask": await db.prepare("INSERT INTO tasks (topic_id, title, completed) VALUES (?, ?, 0)").bind(Number(body.topicId), String(body.title).slice(0, 180)).run(); break;
+    case "toggleTask": await db.prepare("UPDATE tasks SET completed = ?, completed_on = ? WHERE id = ?").bind(body.completed ? 1 : 0, body.completed ? new Date().toISOString().slice(0, 10) : null, Number(body.taskId)).run(); break;
+    case "toggleRoadmapItem": await db.prepare("UPDATE roadmap_items SET completed = ?, completed_on = ? WHERE id = ?").bind(body.completed ? 1 : 0, body.completed ? new Date().toISOString().slice(0, 10) : null, Number(body.itemId)).run(); break;
+    case "topicHours": await db.prepare("UPDATE topics SET estimated_hours = ? WHERE id = ?").bind(Math.max(0, Number(body.estimatedHours) || 0), Number(body.topicId)).run(); break;
+    case "addRoadmapLevel": {
+      const result = await db.prepare("INSERT INTO roadmap_levels (topic_id, title, color, mini_project, position) VALUES (?, ?, ?, ?, (SELECT COALESCE(MAX(position), 0) + 1 FROM roadmap_levels WHERE topic_id = ?))").bind(Number(body.topicId), String(body.title).slice(0, 120), String(body.color || "#4b83c3"), String(body.miniProject || "Personal milestone").slice(0, 180), Number(body.topicId)).run();
+      if (body.firstGoal) await db.prepare("INSERT INTO roadmap_items (level_id, title, completed, position) VALUES (?, ?, 0, 1)").bind(Number(result.meta.last_row_id), String(body.firstGoal).slice(0, 180)).run();
+      break;
+    }
+    case "addRoadmapItem": await db.prepare("INSERT INTO roadmap_items (level_id, title, completed, position) VALUES (?, ?, 0, (SELECT COALESCE(MAX(position), 0) + 1 FROM roadmap_items WHERE level_id = ?))").bind(Number(body.levelId), String(body.title).slice(0, 180), Number(body.levelId)).run(); break;
+    case "addLevelProject": await db.prepare("INSERT INTO level_projects (level_id, title, completed, position) VALUES (?, ?, 0, (SELECT COALESCE(MAX(position), 0) + 1 FROM level_projects WHERE level_id = ?))").bind(Number(body.levelId), String(body.title).slice(0, 180), Number(body.levelId)).run(); break;
+    case "toggleLevelProject": await db.prepare("UPDATE level_projects SET completed = ?, completed_on = ? WHERE id = ?").bind(body.completed ? 1 : 0, body.completed ? new Date().toISOString().slice(0, 10) : null, Number(body.projectId)).run(); break;
+    case "deleteLevelProject": await db.prepare("DELETE FROM level_projects WHERE id = ?").bind(Number(body.projectId)).run(); break;
+    case "deleteRoadmapLevel": await db.batch([db.prepare("DELETE FROM roadmap_items WHERE level_id = ?").bind(Number(body.levelId)), db.prepare("DELETE FROM level_projects WHERE level_id = ?").bind(Number(body.levelId)), db.prepare("DELETE FROM level_projects_seeded WHERE level_id = ?").bind(Number(body.levelId)), db.prepare("DELETE FROM roadmap_levels WHERE id = ?").bind(Number(body.levelId))]); break;
+    case "deleteTopic": {
+      const topic = await db.prepare("SELECT name FROM topics WHERE id = ?").bind(Number(body.topicId)).first<{ name: string }>();
+      const levelIds = await db.prepare("SELECT id FROM roadmap_levels WHERE topic_id = ?").bind(Number(body.topicId)).all<{ id: number }>();
+      const deletes = levelIds.results.map((level) => db.prepare("DELETE FROM roadmap_items WHERE level_id = ?").bind(level.id));
+      if (deletes.length) await db.batch(deletes);
+      const projectDeletes = levelIds.results.flatMap((level) => [db.prepare("DELETE FROM level_projects WHERE level_id = ?").bind(level.id), db.prepare("DELETE FROM level_projects_seeded WHERE level_id = ?").bind(level.id)]);
+      if (projectDeletes.length) await db.batch(projectDeletes);
+      await db.batch([
+        ...(topic ? [db.prepare("INSERT OR IGNORE INTO deleted_topics (name) VALUES (?)").bind(topic.name)] : []),
+        db.prepare("DELETE FROM roadmap_levels WHERE topic_id = ?").bind(Number(body.topicId)),
+        db.prepare("DELETE FROM tasks WHERE topic_id = ?").bind(Number(body.topicId)),
+        db.prepare("DELETE FROM links WHERE topic_id = ?").bind(Number(body.topicId)),
+        db.prepare("DELETE FROM topics WHERE id = ?").bind(Number(body.topicId)),
+      ]);
+      break;
+    }
+    case "addLink": await db.prepare("INSERT INTO links (topic_id, label, url, kind) VALUES (?, ?, ?, ?)").bind(Number(body.topicId), String(body.label).slice(0, 120), String(body.url).slice(0, 500), String(body.kind).slice(0, 40)).run(); break;
+    case "profile": await db.prepare("UPDATE profiles SET name = ?, headline = ?, github = ?, linkedin = ?, leetcode = ?, current_streak = ? WHERE id = 1").bind(String(body.name).slice(0, 80), String(body.headline).slice(0, 160), String(body.github).slice(0, 240), String(body.linkedin).slice(0, 240), String(body.leetcode).slice(0, 240), Math.max(0, Number(body.currentStreak) || 0)).run(); break;
+    default: return NextResponse.json({ error: "Unknown action" }, { status: 400 });
+  }
+  return NextResponse.json({ ok: true });
+}
