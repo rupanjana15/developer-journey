@@ -27,6 +27,7 @@ async function setup() {
   if (!taskColumns.results.some((column) => column.name === "completed_on")) await db.prepare("ALTER TABLE tasks ADD COLUMN completed_on TEXT").run();
   const itemColumns = await db.prepare("PRAGMA table_info(roadmap_items)").all<{ name: string }>();
   if (!itemColumns.results.some((column) => column.name === "completed_on")) await db.prepare("ALTER TABLE roadmap_items ADD COLUMN completed_on TEXT").run();
+  if (!itemColumns.results.some((column) => column.name === "source_url")) await db.prepare("ALTER TABLE roadmap_items ADD COLUMN source_url TEXT NOT NULL DEFAULT ''").run();
   const profile = await db.prepare("SELECT id FROM profiles WHERE id = 1").first();
   if (!profile) await db.prepare("INSERT INTO profiles (id, name, headline, github, leetcode, current_streak) VALUES (1, ?, ?, '', '', 1)").bind("Developer", "Building one concept at a time").run();
   const count = await db.prepare("SELECT COUNT(*) AS count FROM topics").first<{ count: number }>();
@@ -47,7 +48,67 @@ async function setup() {
   }
   await seedSpringBootRoadmap();
   await seedAdditionalRoadmaps();
+  await seed450DsaRoadmap();
   await seedLevelProjects();
+}
+
+const dsa450Source = "https://raw.githubusercontent.com/AsishRaju/450-DSA/master/450DSA.json";
+const dsa450Colors = ["#e76f3f", "#d8ae39", "#46a66a", "#4b83c3", "#8a64c7", "#cf4d50", "#8b5b42", "#333b38", "#d47335", "#37869e"];
+
+async function seed450DsaRoadmap() {
+  const db = env.DB;
+  const deleted = await db.prepare("SELECT name FROM deleted_topics WHERE name = '450 DSA'").first();
+  if (deleted) return;
+
+  let topic = await db.prepare("SELECT id FROM topics WHERE name = '450 DSA' LIMIT 1").first<{ id: number }>();
+  if (!topic) {
+    const result = await db.prepare("INSERT INTO topics (name, description, color, progress, position, estimated_hours) VALUES (?, ?, ?, 0, (SELECT COALESCE(MAX(position), 0) + 1 FROM topics), 180)")
+      .bind("450 DSA", "448 interview-preparation problems grouped by data-structure and algorithm topic", "#6f58c9").run();
+    topic = { id: Number(result.meta.last_row_id) };
+  }
+
+  const seeded = await db.prepare("SELECT topic_name FROM roadmap_seeded WHERE topic_name = '450 DSA'").first();
+  if (seeded) return;
+
+  const existing = await db.prepare("SELECT COUNT(*) AS count FROM roadmap_levels WHERE topic_id = ?").bind(topic.id).first<{ count: number }>();
+  if (existing?.count) {
+    await db.prepare("INSERT OR IGNORE INTO roadmap_seeded (topic_name) VALUES ('450 DSA')").run();
+    return;
+  }
+
+  try {
+    const response = await fetch(dsa450Source);
+    if (!response.ok) throw new Error(`450 DSA source returned ${response.status}`);
+    const source = await response.text();
+    const parsed = JSON.parse(source.replace(/^\uFEFF/, "")) as { Sheet1?: Array<Record<string, string>> };
+    const groups = new Map<string, Array<{ title: string; url: string }>>();
+    for (const row of parsed.Sheet1 ?? []) {
+      const category = String(row["Topic:"] || "Other").trim();
+      const title = String(row["Problem: "] || "").trim();
+      const url = String(row.URL || "").trim();
+      if (!title) continue;
+      const problems = groups.get(category) ?? [];
+      problems.push({ title, url: /^https?:\/\//.test(url) ? url : "" });
+      groups.set(category, problems);
+    }
+
+    let levelPosition = 1;
+    for (const [category, problems] of groups) {
+      const result = await db.prepare("INSERT INTO roadmap_levels (topic_id, title, color, mini_project, position) VALUES (?, ?, ?, ?, ?)")
+        .bind(topic.id, category, dsa450Colors[(levelPosition - 1) % dsa450Colors.length], `Complete all ${problems.length} ${category} problems`, levelPosition).run();
+      const levelId = Number(result.meta.last_row_id);
+      await db.batch(problems.map((problem, index) => db.prepare("INSERT INTO roadmap_items (level_id, title, completed, position, source_url) VALUES (?, ?, 0, ?, ?)").bind(levelId, problem.title, index + 1, problem.url)));
+      levelPosition++;
+    }
+
+    await db.batch([
+      db.prepare("INSERT INTO links (topic_id, label, url, kind) VALUES (?, ?, ?, ?)").bind(topic.id, "450 DSA Cracker", "https://450dsa.com/", "Documentation"),
+      db.prepare("INSERT INTO links (topic_id, label, url, kind) VALUES (?, ?, ?, ?)").bind(topic.id, "450 DSA source and credits", "https://github.com/AsishRaju/450-DSA", "GitHub"),
+      db.prepare("INSERT OR IGNORE INTO roadmap_seeded (topic_name) VALUES ('450 DSA')"),
+    ]);
+  } catch (error) {
+    console.error("Unable to seed the 450 DSA roadmap", error);
+  }
 }
 
 async function seedLevelProjects() {
@@ -127,7 +188,7 @@ export async function GET() {
   const taskRows = await db.prepare("SELECT id, topic_id AS topicId, title, completed FROM tasks ORDER BY id").all();
   const linkRows = await db.prepare("SELECT id, topic_id AS topicId, label, url, kind FROM links ORDER BY id DESC").all();
   const levelRows = await db.prepare("SELECT id, topic_id AS topicId, title, color, mini_project AS miniProject, position FROM roadmap_levels ORDER BY position").all();
-  const itemRows = await db.prepare("SELECT id, level_id AS levelId, title, completed, position FROM roadmap_items ORDER BY position").all();
+  const itemRows = await db.prepare("SELECT id, level_id AS levelId, title, completed, position, source_url AS sourceUrl FROM roadmap_items ORDER BY position").all();
   const projectRows = await db.prepare("SELECT id, level_id AS levelId, title, completed, completed_on AS completedOn, position FROM level_projects ORDER BY position").all();
   const activityRows = await db.prepare("SELECT completed_on AS day, COUNT(*) AS completions FROM (SELECT completed_on FROM tasks WHERE completed = 1 AND completed_on IS NOT NULL UNION ALL SELECT completed_on FROM roadmap_items WHERE completed = 1 AND completed_on IS NOT NULL UNION ALL SELECT completed_on FROM level_projects WHERE completed = 1 AND completed_on IS NOT NULL) GROUP BY completed_on ORDER BY completed_on DESC LIMIT 120").all();
   return NextResponse.json({ profile, activities: activityRows.results, topics: topicRows.results.map((topic: any) => ({ ...topic, tasks: taskRows.results.filter((task: any) => task.topicId === topic.id).map((task: any) => ({ ...task, completed: Boolean(task.completed) })), links: linkRows.results.filter((link: any) => link.topicId === topic.id), levels: levelRows.results.filter((level: any) => level.topicId === topic.id).map((level: any) => ({ ...level, items: itemRows.results.filter((item: any) => item.levelId === level.id).map((item: any) => ({ ...item, completed: Boolean(item.completed) })), projects: projectRows.results.filter((project: any) => project.levelId === level.id).map((project: any) => ({ ...project, completed: Boolean(project.completed) })) })) })) });

@@ -1,8 +1,9 @@
 "use client";
 
 import { useEffect, useMemo, useState } from "react";
+import ThemeToggle from "../../theme-toggle";
 
-type Item = { id: number; title: string; completed: boolean };
+type Item = { id: number; title: string; completed: boolean; sourceUrl?: string };
 type Project = { id: number; title: string; completed: boolean };
 type Level = { id: number; title: string; color: string; miniProject: string; items: Item[]; projects: Project[] };
 type Topic = { id: number; name: string; description: string; color: string; estimatedHours: number; links: { id: number; label: string; url: string; kind: string }[]; levels: Level[] };
@@ -46,7 +47,7 @@ export default function TopicPage({ params }: { params: Promise<{ id: string }> 
 
   return <main className="roadmap-page">
     <header className="roadmap-hero">
-      <a href="/" className="back-link">← Dashboard</a>
+      <div className="roadmap-nav"><a href="/" className="back-link">← Dashboard</a><ThemeToggle /></div>
       <div className="roadmap-title"><span style={{ background: topic.color }}>{topic.name.slice(0, 2).toUpperCase()}</span><div><p className="eyebrow">DEEP-DIVE ROADMAP</p><h1>{topic.name}</h1><p>{topic.description}</p></div></div>
       <div className="roadmap-score"><strong>{progress.percent}%</strong><span>{progress.complete} of {progress.total} goals complete</span><div className="bar"><i style={{ width: `${progress.percent}%`, background: topic.color }} /></div><div className="topic-settings"><label>Study plan <input type="number" min="0" defaultValue={topic.estimatedHours || 0} onBlur={(event) => mutate({ action: "topicHours", topicId: topic.id, estimatedHours: Number(event.target.value) })} /> hours</label><button onClick={async () => { if (confirm(`Delete ${topic.name} and all its roadmap data?`)) { await fetch("/api/journey", { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ action: "deleteTopic", topicId: topic.id }) }); window.location.href = "/"; } }}>Delete area</button></div></div>
     </header>
@@ -64,10 +65,22 @@ export default function TopicPage({ params }: { params: Promise<{ id: string }> 
             <button className="level-header" onClick={() => setOpenLevels((current) => { const next = new Set(current); next.has(level.id) ? next.delete(level.id) : next.add(level.id); return next; })}>
               <span className="level-number">{index + 1}</span><div><small>{index === topic.levels.length - 1 ? "STRETCH MILESTONES" : `STAGE ${index + 1}`}</small><h2>{level.title}</h2></div><div className="level-progress"><strong>{completed}/{allLevelWork.length}</strong><span>{expanded ? "−" : "+"}</span></div>
             </button>
-            {expanded && <div className="level-body"><div><div className="roadmap-checklist">{level.items.map((item) => <label key={item.id} className={item.completed ? "complete" : ""}><input type="checkbox" checked={item.completed} onChange={() => toggle(item)} /><span>{item.title}</span></label>)}</div>{addingGoalTo === level.id ? <form className="goal-add-form" onSubmit={async (event) => { event.preventDefault(); const values = Object.fromEntries(new FormData(event.currentTarget)); await mutate({ action: "addRoadmapItem", levelId: level.id, ...values }); setAddingGoalTo(null); }}><input autoFocus name="title" required placeholder="New goal for this level…" /><button className="primary">Add</button><button type="button" className="ghost" onClick={() => setAddingGoalTo(null)}>Cancel</button></form> : <button className="add-goal" onClick={() => setAddingGoalTo(level.id)}>＋ Add goal to this level</button>}</div><div><div className="mini-project"><small>MINI PROJECTS</small><div className="project-list">{level.projects.length === 0 && <p>No mini-projects yet.</p>}{level.projects.map((project) => <div key={project.id} className={project.completed ? "project-complete" : ""}><label><input type="checkbox" checked={project.completed} onChange={() => mutate({ action: "toggleLevelProject", projectId: project.id, completed: !project.completed })} /><span>{project.title}</span></label><button aria-label={`Delete ${project.title}`} onClick={() => mutate({ action: "deleteLevelProject", projectId: project.id })}>×</button></div>)}</div>{addingProjectTo === level.id ? <form className="project-add-form" onSubmit={async (event) => { event.preventDefault(); const values = Object.fromEntries(new FormData(event.currentTarget)); await mutate({ action: "addLevelProject", levelId: level.id, ...values }); setAddingProjectTo(null); }}><input autoFocus name="title" required placeholder="New mini-project…" /><button>Add</button></form> : <button className="project-add" onClick={() => setAddingProjectTo(level.id)}>＋ Add mini-project</button>}</div><button className="delete-level" onClick={async () => { if (confirm(`Delete ${level.title} and all goals and projects inside it?`)) await mutate({ action: "deleteRoadmapLevel", levelId: level.id }); }}>Delete this level</button></div></div>}
+            {expanded && <div className="level-body"><div><div className="roadmap-checklist">{level.items.map((item) => { const platform = problemPlatform(item.sourceUrl); return <div className={`roadmap-item ${item.completed ? "complete" : ""}`} key={item.id}><label><input type="checkbox" checked={item.completed} onChange={() => toggle(item)} /><span>{item.title}</span></label>{item.sourceUrl && <a className={`problem-link ${platform.className}`} href={item.sourceUrl} target="_blank" rel="noreferrer" aria-label={`Open ${item.title} on ${platform.label}`}>{platform.label} ↗</a>}</div>; })}</div>{addingGoalTo === level.id ? <form className="goal-add-form" onSubmit={async (event) => { event.preventDefault(); const values = Object.fromEntries(new FormData(event.currentTarget)); await mutate({ action: "addRoadmapItem", levelId: level.id, ...values }); setAddingGoalTo(null); }}><input autoFocus name="title" required placeholder="New goal for this level…" /><button className="primary">Add</button><button type="button" className="ghost" onClick={() => setAddingGoalTo(null)}>Cancel</button></form> : <button className="add-goal" onClick={() => setAddingGoalTo(level.id)}>＋ Add goal to this level</button>}</div><div><div className="mini-project"><small>MINI PROJECTS</small><div className="project-list">{level.projects.length === 0 && <p>No mini-projects yet.</p>}{level.projects.map((project) => <div key={project.id} className={project.completed ? "project-complete" : ""}><label><input type="checkbox" checked={project.completed} onChange={() => mutate({ action: "toggleLevelProject", projectId: project.id, completed: !project.completed })} /><span>{project.title}</span></label><button aria-label={`Delete ${project.title}`} onClick={() => mutate({ action: "deleteLevelProject", projectId: project.id })}>×</button></div>)}</div>{addingProjectTo === level.id ? <form className="project-add-form" onSubmit={async (event) => { event.preventDefault(); const values = Object.fromEntries(new FormData(event.currentTarget)); await mutate({ action: "addLevelProject", levelId: level.id, ...values }); setAddingProjectTo(null); }}><input autoFocus name="title" required placeholder="New mini-project…" /><button>Add</button></form> : <button className="project-add" onClick={() => setAddingProjectTo(level.id)}>＋ Add mini-project</button>}</div><button className="delete-level" onClick={async () => { if (confirm(`Delete ${level.title} and all goals and projects inside it?`)) await mutate({ action: "deleteRoadmapLevel", levelId: level.id }); }}>Delete this level</button></div></div>}
           </article>;
         })}
       </section>
     </div>
   </main>;
+}
+
+function problemPlatform(sourceUrl?: string) {
+  if (!sourceUrl) return { label: "Solve", className: "" };
+  try {
+    const host = new URL(sourceUrl).hostname.replace(/^www\./, "");
+    if (host === "leetcode.com") return { label: "LeetCode", className: "leetcode-link" };
+    if (host.endsWith("geeksforgeeks.org")) return { label: "GFG", className: "gfg-link" };
+  } catch {
+    // The source URL is already validated while importing; this is a safe UI fallback.
+  }
+  return { label: "Solve", className: "" };
 }

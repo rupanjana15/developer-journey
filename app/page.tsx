@@ -1,6 +1,7 @@
 "use client";
 
 import { FormEvent, useEffect, useMemo, useState } from "react";
+import ThemeToggle from "./theme-toggle";
 
 type Link = { id: number; label: string; url: string; kind: string };
 type Task = { id: number; title: string; completed: boolean };
@@ -67,6 +68,7 @@ export default function Home() {
         <header className="topbar" id="overview">
           <div><p className="eyebrow">YOUR DEVELOPMENT JOURNEY</p><h1>Keep moving forward.</h1><p>Turn every concept, problem, and project into visible progress.</p></div>
           <div className="top-actions">
+            <ThemeToggle />
             {data.profile.github && <a className="ghost" target="_blank" href={normalizeProfileUrl(data.profile.github, "github")}>GitHub ↗</a>}
             {data.profile.linkedin && <a className="ghost" target="_blank" href={normalizeProfileUrl(data.profile.linkedin, "linkedin")}>LinkedIn ↗</a>}
             {data.profile.leetcode && <a className="ghost" target="_blank" href={normalizeProfileUrl(data.profile.leetcode, "leetcode")}>LeetCode ↗</a>}

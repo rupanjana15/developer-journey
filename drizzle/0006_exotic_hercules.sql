@@ -1,0 +1,1 @@
+ALTER TABLE `roadmap_items` ADD `source_url` text DEFAULT '' NOT NULL;
