@@ -202,8 +202,20 @@ export async function POST(request: NextRequest) {
     case "addTopic": await db.prepare("INSERT INTO topics (name, description, color, progress, position, estimated_hours) VALUES (?, ?, ?, 0, (SELECT COALESCE(MAX(position), 0) + 1 FROM topics), ?)").bind(String(body.name).slice(0, 80), String(body.description).slice(0, 240), String(body.color || "#e76f3f"), Math.max(0, Number(body.estimatedHours) || 0)).run(); break;
     case "progress": await db.prepare("UPDATE topics SET progress = ? WHERE id = ?").bind(Math.min(100, Math.max(0, Number(body.progress))), Number(body.topicId)).run(); break;
     case "addTask": await db.prepare("INSERT INTO tasks (topic_id, title, completed) VALUES (?, ?, 0)").bind(Number(body.topicId), String(body.title).slice(0, 180)).run(); break;
+    case "editTask": {
+      const title = String(body.title || "").trim().slice(0, 180);
+      if (!title) return NextResponse.json({ error: "Goal title is required" }, { status: 400 });
+      await db.prepare("UPDATE tasks SET title = ? WHERE id = ?").bind(title, Number(body.taskId)).run();
+      break;
+    }
     case "toggleTask": await db.prepare("UPDATE tasks SET completed = ?, completed_on = ? WHERE id = ?").bind(body.completed ? 1 : 0, body.completed ? new Date().toISOString().slice(0, 10) : null, Number(body.taskId)).run(); break;
     case "toggleRoadmapItem": await db.prepare("UPDATE roadmap_items SET completed = ?, completed_on = ? WHERE id = ?").bind(body.completed ? 1 : 0, body.completed ? new Date().toISOString().slice(0, 10) : null, Number(body.itemId)).run(); break;
+    case "editRoadmapItem": {
+      const title = String(body.title || "").trim().slice(0, 180);
+      if (!title) return NextResponse.json({ error: "Goal title is required" }, { status: 400 });
+      await db.prepare("UPDATE roadmap_items SET title = ? WHERE id = ?").bind(title, Number(body.itemId)).run();
+      break;
+    }
     case "topicHours": await db.prepare("UPDATE topics SET estimated_hours = ? WHERE id = ?").bind(Math.max(0, Number(body.estimatedHours) || 0), Number(body.topicId)).run(); break;
     case "addRoadmapLevel": {
       const result = await db.prepare("INSERT INTO roadmap_levels (topic_id, title, color, mini_project, position) VALUES (?, ?, ?, ?, (SELECT COALESCE(MAX(position), 0) + 1 FROM roadmap_levels WHERE topic_id = ?))").bind(Number(body.topicId), String(body.title).slice(0, 120), String(body.color || "#4b83c3"), String(body.miniProject || "Personal milestone").slice(0, 180), Number(body.topicId)).run();

@@ -7,9 +7,11 @@ The application stores its data in a local Cloudflare D1 database during develop
 ## Main features
 
 - Dashboard for all learning areas and their progress.
+- Homepage progress bars calculated automatically from completed roadmap goals and levels.
 - Deep-dive roadmaps divided into customizable levels.
 - Add, complete, and delete mini-projects.
 - Add goals and entire roadmap levels from the website.
+- Edit existing dashboard and deep-dive goals without resetting their progress or links.
 - Delete learning areas and roadmap levels.
 - Planned study-time estimate for each learning area.
 - Calendar with a fire marker only on dates containing a currently completed goal or mini-project.

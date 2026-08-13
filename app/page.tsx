@@ -2,10 +2,13 @@
 
 import { FormEvent, useEffect, useMemo, useState } from "react";
 import ThemeToggle from "./theme-toggle";
+import EditableGoal from "./editable-goal";
 
 type Link = { id: number; label: string; url: string; kind: string };
 type Task = { id: number; title: string; completed: boolean };
-type Topic = { id: number; name: string; description: string; color: string; progress: number; estimatedHours: number; tasks: Task[]; links: Link[] };
+type RoadmapWork = { id: number; completed: boolean };
+type RoadmapLevel = { id: number; items: RoadmapWork[]; projects: RoadmapWork[] };
+type Topic = { id: number; name: string; description: string; color: string; estimatedHours: number; tasks: Task[]; links: Link[]; levels: RoadmapLevel[] };
 type Profile = { name: string; headline: string; github: string; linkedin: string; leetcode: string; currentStreak: number };
 type Activity = { day: string; completions: number };
 type JourneyData = { profile: Profile; topics: Topic[]; activities: Activity[] };
@@ -35,9 +38,10 @@ export default function Home() {
 
   const selected = data.topics.find((topic) => topic.id === selectedId) ?? data.topics[0];
   const stats = useMemo(() => {
-    const tasks = data.topics.flatMap((topic) => topic.tasks);
-    return { completed: tasks.filter((task) => task.completed).length, total: tasks.length, links: data.topics.reduce((sum, topic) => sum + topic.links.length, 0) };
+    const goals = data.topics.flatMap((topic) => [...topic.tasks, ...topic.levels.flatMap((level) => [...level.items, ...level.projects])]);
+    return { completed: goals.filter((goal) => goal.completed).length, total: goals.length, links: data.topics.reduce((sum, topic) => sum + topic.links.length, 0) };
   }, [data]);
+  const progressByTopic = useMemo(() => new Map(data.topics.map((topic) => [topic.id, calculateTopicProgress(topic)])), [data.topics]);
   const streak = useMemo(() => calculateStreak(data.activities), [data.activities]);
 
   if (loading) return <main className="loading"><div className="pulse">Loading your journey…</div></main>;
@@ -79,30 +83,33 @@ export default function Home() {
         <section className="metric-grid">
           <article className="metric hero-metric"><span className="metric-icon">🔥</span><div><small>LEARNING STREAK</small><strong>{streak} days</strong><p>Finish one goal to keep it alive.</p></div></article>
           <article className="metric"><small>GOALS COMPLETED</small><strong>{stats.completed}<i> / {stats.total}</i></strong><div className="bar"><span style={{ width: `${stats.total ? stats.completed / stats.total * 100 : 0}%` }} /></div></article>
-          <article className="metric"><small>AREAS IN PROGRESS</small><strong>{data.topics.filter((t) => t.progress < 100).length}</strong><p>Across your roadmap</p></article>
+          <article className="metric"><small>AREAS IN PROGRESS</small><strong>{data.topics.filter((topic) => (progressByTopic.get(topic.id)?.percent ?? 0) < 100).length}</strong><p>Across your roadmap</p></article>
           <article className="metric"><small>PROOF OF WORK</small><strong>{stats.links}</strong><p>Repos, problems & notes</p></article>
         </section>
 
         <section className="section" id="roadmap">
           <div className="section-heading"><div><p className="eyebrow">ROADMAP</p><h2>Your learning areas</h2></div><span>{data.topics.length} active tracks</span></div>
           <div className="topic-grid">
-            {data.topics.map((topic) => (
+            {data.topics.map((topic) => {
+              const progress = progressByTopic.get(topic.id) ?? { percent: 0, completedLevels: 0, totalLevels: 0 };
+              return (
               <div className="topic-wrap" key={topic.id}>
               <a href={`/topic/${topic.id}`} className={`topic-card ${selected?.id === topic.id ? "selected" : ""}`} onMouseEnter={() => setSelectedId(topic.id)}>
                 <span className="topic-symbol" style={{ background: topic.color }}>{topic.name.slice(0, 2).toUpperCase()}</span>
-                <div className="topic-copy"><strong>{topic.name}</strong><p>{topic.description}</p><div className="topic-meta"><span>{topic.estimatedHours ? `${topic.estimatedHours}h planned` : "Set study time"}</span><b>{topic.progress}%</b></div><div className="bar"><span style={{ width: `${topic.progress}%`, background: topic.color }} /></div></div>
+                <div className="topic-copy"><strong>{topic.name}</strong><p>{topic.description}</p><div className="topic-meta"><span>{progress.totalLevels ? `${progress.completedLevels} of ${progress.totalLevels} levels complete` : "No levels completed yet"}</span><b>{progress.percent}%</b></div><div className="bar" aria-label={`${topic.name} ${progress.percent}% complete`}><span style={{ width: `${progress.percent}%`, background: topic.color }} /></div></div>
               </a>
               <button className="delete-topic" aria-label={`Delete ${topic.name}`} onClick={async () => { if (confirm(`Delete ${topic.name} and all of its goals?`)) { await mutate({ action: "deleteTopic", topicId: topic.id }); if (selectedId === topic.id) setSelectedId(null); } }}>×</button>
               </div>
-            ))}
+              );
+            })}
           </div>
         </section>
 
         {selected && <section className="detail-grid" id="evidence">
           <article className="panel">
-            <div className="panel-heading"><div><p className="eyebrow">CURRENT FOCUS</p><h2>{selected.name}</h2></div><label className="progress-input">Progress <input aria-label="Topic progress" type="number" min="0" max="100" value={selected.progress} onChange={(event) => mutate({ action: "progress", topicId: selected.id, progress: Number(event.target.value) })} />%</label></div>
+            <div className="panel-heading"><div><p className="eyebrow">CURRENT FOCUS</p><h2>{selected.name}</h2></div><span className="calculated-progress">{progressByTopic.get(selected.id)?.percent ?? 0}% complete</span></div>
             <div className="task-list">
-              {selected.tasks.map((task) => <label key={task.id} className={task.completed ? "done" : ""}><input type="checkbox" checked={task.completed} onChange={() => mutate({ action: "toggleTask", taskId: task.id, completed: !task.completed })} /><span>{task.title}</span></label>)}
+              {selected.tasks.map((task) => <div className="editable-goal" key={task.id}><input aria-label={`Mark ${task.title} complete`} type="checkbox" checked={task.completed} onChange={() => mutate({ action: "toggleTask", taskId: task.id, completed: !task.completed })} /><EditableGoal title={task.title} completed={task.completed} onSave={(title) => mutate({ action: "editTask", taskId: task.id, title })} /></div>)}
             </div>
             <TaskForm topicId={selected.id} onAdd={mutate} />
           </article>
@@ -158,4 +165,21 @@ function calculateStreak(activities: Activity[]) {
   if (!active.has(cursor.toISOString().slice(0, 10))) cursor.setDate(cursor.getDate() - 1);
   while (active.has(cursor.toISOString().slice(0, 10))) { streak++; cursor.setDate(cursor.getDate() - 1); }
   return streak;
+}
+
+function calculateTopicProgress(topic: Topic) {
+  const levels = topic.levels ?? [];
+  const work = levels.flatMap((level) => [...level.items, ...level.projects]);
+  const fallbackWork = topic.tasks;
+  const trackedWork = work.length ? work : fallbackWork;
+  const completed = trackedWork.filter((goal) => goal.completed).length;
+  const completedLevels = levels.filter((level) => {
+    const levelWork = [...level.items, ...level.projects];
+    return levelWork.length > 0 && levelWork.every((goal) => goal.completed);
+  }).length;
+  return {
+    completedLevels,
+    totalLevels: levels.length,
+    percent: trackedWork.length ? Math.round(completed / trackedWork.length * 100) : 0,
+  };
 }
