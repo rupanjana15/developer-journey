@@ -180,6 +180,20 @@ async function seedAdditionalRoadmaps() {
   }
 }
 
+// Links are rendered as <a href>, so only http(s) URLs may be stored (blocks javascript:/data: URLs).
+// A bare host such as "github.com/me/repo" is accepted and upgraded to https.
+function normalizeLinkUrl(raw: string): string | null {
+  const value = raw.trim().slice(0, 500);
+  if (!value) return null;
+  const candidate = /^[a-z][a-z0-9+.-]*:/i.test(value) && !/^[^/\s:]+:\d+/.test(value) ? value : `https://${value}`;
+  try {
+    const parsed = new URL(candidate);
+    return parsed.protocol === "http:" || parsed.protocol === "https:" ? candidate : null;
+  } catch {
+    return null;
+  }
+}
+
 export async function GET() {
   await setup();
   const db = env.DB;
@@ -243,7 +257,13 @@ export async function POST(request: NextRequest) {
       ]);
       break;
     }
-    case "addLink": await db.prepare("INSERT INTO links (topic_id, label, url, kind) VALUES (?, ?, ?, ?)").bind(Number(body.topicId), String(body.label).slice(0, 120), String(body.url).slice(0, 500), String(body.kind).slice(0, 40)).run(); break;
+    case "addLink": {
+      const label = String(body.label || "").trim().slice(0, 120);
+      const url = normalizeLinkUrl(String(body.url || ""));
+      if (!label || !url) return NextResponse.json({ error: "A label and a valid http(s) URL are required" }, { status: 400 });
+      await db.prepare("INSERT INTO links (topic_id, label, url, kind) VALUES (?, ?, ?, ?)").bind(Number(body.topicId), label, url, String(body.kind).slice(0, 40)).run();
+      break;
+    }
     case "profile": await db.prepare("UPDATE profiles SET name = ?, headline = ?, github = ?, linkedin = ?, leetcode = ?, current_streak = ? WHERE id = 1").bind(String(body.name).slice(0, 80), String(body.headline).slice(0, 160), String(body.github).slice(0, 240), String(body.linkedin).slice(0, 240), String(body.leetcode).slice(0, 240), Math.max(0, Number(body.currentStreak) || 0)).run(); break;
     default: return NextResponse.json({ error: "Unknown action" }, { status: 400 });
   }
