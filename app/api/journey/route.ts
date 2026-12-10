@@ -194,6 +194,12 @@ function normalizeLinkUrl(raw: string): string | null {
   }
 }
 
+// Trimmed, length-capped text from a request field; "" when missing, so callers can reject blanks
+// instead of storing the string "undefined".
+function cleanText(value: unknown, max: number): string {
+  return typeof value === "string" ? value.trim().slice(0, max) : "";
+}
+
 export async function GET() {
   await setup();
   const db = env.DB;
@@ -213,9 +219,19 @@ export async function POST(request: NextRequest) {
   const db = env.DB;
   const body = await request.json() as Record<string, any>;
   switch (body.action) {
-    case "addTopic": await db.prepare("INSERT INTO topics (name, description, color, progress, position, estimated_hours) VALUES (?, ?, ?, 0, (SELECT COALESCE(MAX(position), 0) + 1 FROM topics), ?)").bind(String(body.name).slice(0, 80), String(body.description).slice(0, 240), String(body.color || "#e76f3f"), Math.max(0, Number(body.estimatedHours) || 0)).run(); break;
+    case "addTopic": {
+      const name = cleanText(body.name, 80);
+      if (!name) return NextResponse.json({ error: "Topic name is required" }, { status: 400 });
+      await db.prepare("INSERT INTO topics (name, description, color, progress, position, estimated_hours) VALUES (?, ?, ?, 0, (SELECT COALESCE(MAX(position), 0) + 1 FROM topics), ?)").bind(name, cleanText(body.description, 240), String(body.color || "#e76f3f"), Math.max(0, Number(body.estimatedHours) || 0)).run();
+      break;
+    }
     case "progress": await db.prepare("UPDATE topics SET progress = ? WHERE id = ?").bind(Math.min(100, Math.max(0, Number(body.progress))), Number(body.topicId)).run(); break;
-    case "addTask": await db.prepare("INSERT INTO tasks (topic_id, title, completed) VALUES (?, ?, 0)").bind(Number(body.topicId), String(body.title).slice(0, 180)).run(); break;
+    case "addTask": {
+      const title = cleanText(body.title, 180);
+      if (!title) return NextResponse.json({ error: "Goal title is required" }, { status: 400 });
+      await db.prepare("INSERT INTO tasks (topic_id, title, completed) VALUES (?, ?, 0)").bind(Number(body.topicId), title).run();
+      break;
+    }
     case "editTask": {
       const title = String(body.title || "").trim().slice(0, 180);
       if (!title) return NextResponse.json({ error: "Goal title is required" }, { status: 400 });
@@ -232,12 +248,24 @@ export async function POST(request: NextRequest) {
     }
     case "topicHours": await db.prepare("UPDATE topics SET estimated_hours = ? WHERE id = ?").bind(Math.max(0, Number(body.estimatedHours) || 0), Number(body.topicId)).run(); break;
     case "addRoadmapLevel": {
-      const result = await db.prepare("INSERT INTO roadmap_levels (topic_id, title, color, mini_project, position) VALUES (?, ?, ?, ?, (SELECT COALESCE(MAX(position), 0) + 1 FROM roadmap_levels WHERE topic_id = ?))").bind(Number(body.topicId), String(body.title).slice(0, 120), String(body.color || "#4b83c3"), String(body.miniProject || "Personal milestone").slice(0, 180), Number(body.topicId)).run();
+      const levelTitle = cleanText(body.title, 120);
+      if (!levelTitle) return NextResponse.json({ error: "Level title is required" }, { status: 400 });
+      const result = await db.prepare("INSERT INTO roadmap_levels (topic_id, title, color, mini_project, position) VALUES (?, ?, ?, ?, (SELECT COALESCE(MAX(position), 0) + 1 FROM roadmap_levels WHERE topic_id = ?))").bind(Number(body.topicId), levelTitle, String(body.color || "#4b83c3"), String(body.miniProject || "Personal milestone").slice(0, 180), Number(body.topicId)).run();
       if (body.firstGoal) await db.prepare("INSERT INTO roadmap_items (level_id, title, completed, position) VALUES (?, ?, 0, 1)").bind(Number(result.meta.last_row_id), String(body.firstGoal).slice(0, 180)).run();
       break;
     }
-    case "addRoadmapItem": await db.prepare("INSERT INTO roadmap_items (level_id, title, completed, position) VALUES (?, ?, 0, (SELECT COALESCE(MAX(position), 0) + 1 FROM roadmap_items WHERE level_id = ?))").bind(Number(body.levelId), String(body.title).slice(0, 180), Number(body.levelId)).run(); break;
-    case "addLevelProject": await db.prepare("INSERT INTO level_projects (level_id, title, completed, position) VALUES (?, ?, 0, (SELECT COALESCE(MAX(position), 0) + 1 FROM level_projects WHERE level_id = ?))").bind(Number(body.levelId), String(body.title).slice(0, 180), Number(body.levelId)).run(); break;
+    case "addRoadmapItem": {
+      const title = cleanText(body.title, 180);
+      if (!title) return NextResponse.json({ error: "Goal title is required" }, { status: 400 });
+      await db.prepare("INSERT INTO roadmap_items (level_id, title, completed, position) VALUES (?, ?, 0, (SELECT COALESCE(MAX(position), 0) + 1 FROM roadmap_items WHERE level_id = ?))").bind(Number(body.levelId), title, Number(body.levelId)).run();
+      break;
+    }
+    case "addLevelProject": {
+      const title = cleanText(body.title, 180);
+      if (!title) return NextResponse.json({ error: "Project title is required" }, { status: 400 });
+      await db.prepare("INSERT INTO level_projects (level_id, title, completed, position) VALUES (?, ?, 0, (SELECT COALESCE(MAX(position), 0) + 1 FROM level_projects WHERE level_id = ?))").bind(Number(body.levelId), title, Number(body.levelId)).run();
+      break;
+    }
     case "toggleLevelProject": await db.prepare("UPDATE level_projects SET completed = ?, completed_on = ? WHERE id = ?").bind(body.completed ? 1 : 0, body.completed ? new Date().toISOString().slice(0, 10) : null, Number(body.projectId)).run(); break;
     case "deleteLevelProject": await db.prepare("DELETE FROM level_projects WHERE id = ?").bind(Number(body.projectId)).run(); break;
     case "deleteRoadmapLevel": await db.batch([db.prepare("DELETE FROM roadmap_items WHERE level_id = ?").bind(Number(body.levelId)), db.prepare("DELETE FROM level_projects WHERE level_id = ?").bind(Number(body.levelId)), db.prepare("DELETE FROM level_projects_seeded WHERE level_id = ?").bind(Number(body.levelId)), db.prepare("DELETE FROM roadmap_levels WHERE id = ?").bind(Number(body.levelId))]); break;
